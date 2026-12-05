@@ -2,19 +2,33 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
 <title>Walk the house</title>
 <style>
   :root { --ink: #f4f1ea; --panel: rgba(20, 20, 20, 0.72); }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: var(--ink);
+  html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
+  html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; background: #111; color: var(--ink);
     font: 14px/1.4 -apple-system, system-ui, sans-serif; }
-  canvas { display: block; }
+  canvas { display: block; touch-action: none; }      /* the page owns every touch gesture: look and walk */
+  /* Touch controls: joystick bottom-left to walk, drag anywhere else to look, tap to open doors. */
+  #stick { display: none; position: fixed; width: 120px; height: 120px; border-radius: 50%;
+    left: calc(20px + env(safe-area-inset-left, 0px)); bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    background: rgba(20, 20, 20, 0.35); border: 2px solid rgba(255, 255, 255, 0.35); touch-action: none;
+    user-select: none; -webkit-user-select: none; }
+  #knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px;
+    border-radius: 50%; background: rgba(255, 255, 255, 0.65); pointer-events: none; }
+  .touch-text { display: none; }
+  body.touch #stick { display: block; }
+  body.touch .touch-text { display: inline; }
+  body.touch .mouse-text { display: none; }
   #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, 0.55); cursor: pointer; }
-  #start div { background: var(--panel); padding: 24px 28px; border-radius: 10px; max-width: 360px; }
+  #start div { background: var(--panel); padding: 24px 28px; border-radius: 10px; max-width: min(360px, 80vw); }
   #start h1 { margin: 0 0 8px; font-size: 20px; }
   kbd { background: #333; border-radius: 4px; padding: 1px 6px; font: inherit; }
-  #hud { position: fixed; left: 12px; top: 12px; background: var(--panel); padding: 8px 12px; border-radius: 8px; }
-  #hud select { font: inherit; margin-top: 4px; }
+  #hud { position: fixed; left: calc(12px + env(safe-area-inset-left, 0px)); top: calc(12px + env(safe-area-inset-top, 0px)); background: var(--panel); padding: 8px 12px; border-radius: 8px; }
+  #hud select { font: inherit; margin-top: 4px; max-width: 70vw; }
+  @media (pointer: coarse) { #hud select { font-size: 16px; } }   /* under 16px iOS zooms in on focus */
   #hint { position: fixed; left: 50%; top: calc(50% + 24px); transform: translateX(-50%); background: var(--panel);
     padding: 4px 10px; border-radius: 6px; pointer-events: none; }
   #hint:empty { display: none; }
@@ -32,13 +46,16 @@
 <div id="start"><div>
   <h1>Walk the house</h1>
   <p id="status">Loading the model…</p>
-  <p>Click to start. <kbd>W A S D</kbd> or arrows to walk, mouse to look, <kbd>Shift</kbd> to run, <kbd>E</kbd> or click to open and close doors.
+  <p class="mouse-text">Click to start. <kbd>W A S D</kbd> or arrows to walk, mouse to look, <kbd>Shift</kbd> to run, <kbd>E</kbd> or click to open and close doors.
      Walk up the stairs to reach the first floor. <kbd>Esc</kbd> frees the mouse and shows the room list.</p>
+  <p class="touch-text">Tap to start. The circle bottom-left walks (push further to go faster), drag anywhere else to look,
+     tap to open and close the door in front of you. Walk up the stairs to reach the first floor, or jump with the room list.</p>
 </div></div>
 <div id="hud"><span id="where">Ground floor</span><br>
   <label>Go to <select id="rooms"></select></label></div>
 <div id="cross"></div>
 <div id="hint"></div>
+<div id="stick"><div id="knob"></div></div>
 <script type="module">
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -54,8 +71,11 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 const MODEL = "house.glb", PLAN = "plan.json";
 const EYE = 1.6, RADIUS = 0.3, STEP = 0.45, WALK = 1.6, RUN = 3.2, GRAVITY = 9.8;
 
+// Phones and tablets (coarse pointer): lower resolution, smaller shadow map, no ambient occlusion pass.
+const LIGHT = matchMedia("(pointer: coarse)").matches;
+if (LIGHT) document.body.classList.add("touch");
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, LIGHT ? 1.5 : 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.shadowMap.enabled = true;
@@ -74,13 +94,15 @@ const sun = new THREE.DirectionalLight(0xfff1dd, 1.2);
 sun.position.set(2, 14, 6);
 sun.target.position.set(8, 0, -6);
 sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.mapSize.set(LIGHT ? 2048 : 4096, LIGHT ? 2048 : 4096);
 Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 50 });
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.02;
 scene.add(sun, sun.target);
 
-const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 300);
+// Portrait screens get a wider vertical view so the sides of the room stay in frame.
+const fov = () => (innerWidth < innerHeight ? 85 : 70);
+const camera = new THREE.PerspectiveCamera(fov(), innerWidth / innerHeight, 0.05, 300);
 const controls = new PointerLockControls(camera, document.body);
 const player = new THREE.Vector3();   // feet position
 let fall = 0;
@@ -125,11 +147,14 @@ const keys = new Set();
 addEventListener("keydown", (e) => keys.add(e.code));
 addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("resize", () => {
-  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  camera.aspect = innerWidth / innerHeight; camera.fov = fov(); camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
 const start = document.getElementById("start");
-start.addEventListener("click", () => controls.lock());
+// A touch anywhere switches to touch controls (also on laptops with touch screens).
+addEventListener("pointerdown", (e) => { if (e.pointerType === "touch") document.body.classList.add("touch"); }, true);
+const touching = () => document.body.classList.contains("touch");
+start.addEventListener("click", () => (touching() ? (start.style.display = "none") : controls.lock()));
 const hint = document.getElementById("hint");
 addEventListener("keydown", (e) => { if (e.code === "KeyE") toggleDoorAhead(); });
 addEventListener("mousedown", () => { if (controls.isLocked) toggleDoorAhead(); });
@@ -214,7 +239,7 @@ function animateDoors(dt) {
     for (const p of s.parts) p.o.position.copy(p.base).addScaledVector(s.vec, s.t);
   }
   const ahead = openableAhead();
-  hint.textContent = ahead ? `E / click: ${ahead.item.open ? "close" : "open"} ${ahead.kind}` : "";
+  hint.textContent = ahead ? `${touching() ? "Tap" : "E / click"}: ${ahead.item.open ? "close" : "open"} ${ahead.kind}` : "";
 }
 
 // Soft shading in corners and under furniture (ambient occlusion), then tone mapping.
@@ -223,7 +248,7 @@ composer.addPass(new RenderPass(scene, camera));
 const ao = new GTAOPass(scene, camera, innerWidth, innerHeight);
 ao.updateGtaoMaterial({ radius: 0.6, distanceFallOff: 1, thickness: 1 });
 ao.blendIntensity = 1.0;
-composer.addPass(ao);
+if (!LIGHT) composer.addPass(ao);
 composer.addPass(new OutputPass());
 addEventListener("resize", () => composer.setSize(innerWidth, innerHeight));
 
@@ -256,13 +281,62 @@ camera.lookAt(toThree(first.look[0], first.look[1], EYE - 0.1));
 document.getElementById("status").textContent = "Ready.";
 window.walk = { player, camera, keys, teleport, roomsList, hit, THREE, doors, sliders, toggleDoorAhead };  // for testing from the console
 
+// Joystick: one finger on the circle gives a walk vector (x right, y forward), length 0..1.
+const stick = document.getElementById("stick"), knob = document.getElementById("knob");
+const stickMove = { x: 0, y: 0, id: null };
+const stickAt = (e) => {
+  const b = stick.getBoundingClientRect(), r = b.width / 2;
+  let x = (e.clientX - b.left - r) / r, y = (e.clientY - b.top - r) / r;
+  const len = Math.hypot(x, y);
+  if (len > 1) { x /= len; y /= len; }
+  stickMove.x = x; stickMove.y = -y;
+  knob.style.transform = `translate(${x * r * 0.6}px, ${y * r * 0.6}px)`;
+};
+stick.addEventListener("pointerdown", (e) => { stickMove.id = e.pointerId; stickAt(e); stick.setPointerCapture(e.pointerId); });
+stick.addEventListener("pointermove", (e) => { if (e.pointerId === stickMove.id) stickAt(e); });
+const stickEnd = (e) => {
+  if (e.pointerId !== stickMove.id) return;
+  Object.assign(stickMove, { x: 0, y: 0, id: null });
+  knob.style.transform = "";
+};
+stick.addEventListener("pointerup", stickEnd);
+stick.addEventListener("pointercancel", stickEnd);
+
+// Look: drag a finger on the view. A short tap without dragging opens or closes the door ahead.
+const look = new THREE.Euler(0, 0, 0, "YXZ");
+const drag = { id: null, x: 0, y: 0, moved: 0, t: 0 };
+const canvas = renderer.domElement;
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "touch" || drag.id !== null) return;
+  Object.assign(drag, { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0, t: performance.now() });
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (e.pointerId !== drag.id) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
+  look.setFromQuaternion(camera.quaternion);
+  look.y -= dx * 0.005;
+  look.x = THREE.MathUtils.clamp(look.x - dy * 0.005, -1.4, 1.4);
+  camera.quaternion.setFromEuler(look);
+});
+const dragEnd = (e) => {
+  if (e.pointerId !== drag.id) return;
+  if (e.type === "pointerup" && drag.moved < 12 && performance.now() - drag.t < 350) toggleDoorAhead();
+  drag.id = null;
+};
+canvas.addEventListener("pointerup", dragEnd);
+canvas.addEventListener("pointercancel", dragEnd);
+
+window.walk.stickMove = stickMove;
 const where = document.getElementById("where");
 const clock = new THREE.Clock();
 const forward = new THREE.Vector3(), side = new THREE.Vector3(), move = new THREE.Vector3();
 
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
-  if (keys.size) {
+  const pushed = Math.hypot(stickMove.x, stickMove.y);
+  if (keys.size || pushed > 0.15) {
     camera.getWorldDirection(forward).setY(0).normalize();
     side.crossVectors(forward, camera.up);
     move.set(0, 0, 0);
@@ -270,9 +344,12 @@ renderer.setAnimationLoop(() => {
     if (keys.has("KeyS") || keys.has("ArrowDown")) move.sub(forward);
     if (keys.has("KeyD") || keys.has("ArrowRight")) move.add(side);
     if (keys.has("KeyA") || keys.has("ArrowLeft")) move.sub(side);
+    if (pushed > 0.15) move.addScaledVector(forward, stickMove.y).addScaledVector(side, stickMove.x);
     if (move.lengthSq() > 0) {
       move.normalize();
-      const step = (keys.has("ShiftLeft") || keys.has("ShiftRight") ? RUN : WALK) * dt;
+      // Joystick: walking pace at half push, running pace at full push.
+      const speed = pushed > 0.15 ? RUN * Math.min(pushed, 1) : keys.has("ShiftLeft") || keys.has("ShiftRight") ? RUN : WALK;
+      const step = speed * dt;
       // Slide along walls: try the full move, then each axis on its own.
       for (const axis of [move, new THREE.Vector3(move.x, 0, 0), new THREE.Vector3(0, 0, move.z)]) {
         if (axis.lengthSq() === 0) continue;
