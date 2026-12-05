@@ -57,6 +57,21 @@ const tiles = (tilesPerSide, grout, marble) => canvas(1024, (g, s) => {
   }
 });
 
+// Cement-look porcelain, one 120 x 120 tile per canvas: soft clouds, sand speckle, thin grout.
+const cement = () => canvas(1024, (g, s) => {
+  g.fillStyle = shade(244); g.fillRect(0, 0, s, s);
+  for (let i = 0; i < 60; i++) {
+    const x = rand() * s, y = rand() * s, r = 80 + rand() * 220;
+    const grad = g.createRadialGradient(x, y, 0, x, y, r);
+    const v = Math.round(228 + rand() * 27);
+    grad.addColorStop(0, `rgba(${v},${v},${v},0.25)`); grad.addColorStop(1, `rgba(${v},${v},${v},0)`);
+    g.fillStyle = grad; g.fillRect(0, 0, s, s);
+  }
+  speckle(g, s, 30000, 200, 255, 0.9);
+  g.fillStyle = shade(215);
+  g.fillRect(0, 0, s, 2); g.fillRect(0, 0, 2, s);
+});
+
 // Wood: grain runs along u. Planks with darker growth lines.
 const wood = () => canvas(1024, (g, s) => {
   g.fillStyle = shade(238); g.fillRect(0, 0, s, s);
@@ -110,7 +125,7 @@ const stone = () => canvas(1024, (g, s) => {
 
 // name prefix -> canvas, metres one canvas covers, use as bump too, grain follows the long side
 const SURFACES = [
-  ["Floor_porcelain", () => tiles(2, 205, true), 1.6, true],
+  ["Floor_porcelain", cement, 1.2, true],
   ["Floor_tile", () => tiles(4, 185, false), 1.2, true],
   ["Paving", () => tiles(2, 120, false), 1.2, true],
   ["Oak", wood, 1.2, false, true],
