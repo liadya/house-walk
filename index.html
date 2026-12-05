@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Walk the house</title>
+<style>
+  :root { --ink: #f4f1ea; --panel: rgba(20, 20, 20, 0.72); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: var(--ink);
+    font: 14px/1.4 -apple-system, system-ui, sans-serif; }
+  canvas { display: block; }
+  #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, 0.55); cursor: pointer; }
+  #start div { background: var(--panel); padding: 24px 28px; border-radius: 10px; max-width: 360px; }
+  #start h1 { margin: 0 0 8px; font-size: 20px; }
+  kbd { background: #333; border-radius: 4px; padding: 1px 6px; font: inherit; }
+  #hud { position: fixed; left: 12px; top: 12px; background: var(--panel); padding: 8px 12px; border-radius: 8px; }
+  #hud select { font: inherit; margin-top: 4px; }
+  #hint { position: fixed; left: 50%; top: calc(50% + 24px); transform: translateX(-50%); background: var(--panel);
+    padding: 4px 10px; border-radius: 6px; pointer-events: none; }
+  #hint:empty { display: none; }
+  #cross { position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.7); pointer-events: none; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="start"><div>
+  <h1>Walk the house</h1>
+  <p id="status">Loading the model…</p>
+  <p>Click to start. <kbd>W A S D</kbd> or arrows to walk, mouse to look, <kbd>Shift</kbd> to run, <kbd>E</kbd> or click to open and close doors.
+     Walk up the stairs to reach the first floor. <kbd>Esc</kbd> frees the mouse and shows the room list.</p>
+</div></div>
+<div id="hud"><span id="where">Ground floor</span><br>
+  <label>Go to <select id="rooms"></select></label></div>
+<div id="cross"></div>
+<div id="hint"></div>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { PointerLockControls } from "three/addons/controls/PointerLockControls.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { applyTextures } from "./textures.js";
+import { addFurniture } from "./furniture.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const MODEL = "house.glb", PLAN = "plan.json";
+const EYE = 1.6, RADIUS = 0.3, STEP = 0.45, WALK = 1.6, RUN = 3.2, GRAVITY = 9.8;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xbfd1e5);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 1.0;
+// No shadows: every room is evenly lit, like the stills.
+scene.add(new THREE.HemisphereLight(0xffffff, 0xa89f92, 1.5));
+scene.add(new THREE.AmbientLight(0xfff6ea, 0.35));
+const sun = new THREE.DirectionalLight(0xfff1dd, 1.2);
+// Afternoon sun from the south-west: shadows through the windows onto the floors.
+sun.position.set(2, 14, 6);
+sun.target.position.set(8, 0, -6);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 50 });
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.02;
+scene.add(sun, sun.target);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 300);
+const controls = new PointerLockControls(camera, document.body);
+const player = new THREE.Vector3();   // feet position
+let fall = 0;
+
+// Blender (x east, y north, z up) -> three (x, z up as y, -y)
+const toThree = (x, y, z) => new THREE.Vector3(x, z, -y);
+
+const solids = [];
+const ray = new THREE.Raycaster();
+const hit = (origin, dir, far) => {
+  ray.set(origin, dir); ray.far = far;
+  return ray.intersectObjects(solids, false)[0];
+};
+
+function blocked(dir) {
+  for (const h of [0.6, 1.0, 1.5]) {
+    if (hit(player.clone().setY(player.y + h), dir, RADIUS)) return true;
+  }
+  return false;
+}
+
+function groundBelow(pos) {
+  const h = hit(pos.clone().setY(pos.y + STEP), new THREE.Vector3(0, -1, 0), 50);
+  return h ? h.point.y : -Infinity;
+}
+
+const levels = [];
+function teleport(room) {
+  // The room's centre may be under a bed or table: spiral out to the nearest bare floor.
+  player.copy(room.at);
+  for (let r = 0; r <= 2; r += 0.25) {
+    const spot = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => room.at.clone().add(
+      new THREE.Vector3(Math.cos(k * Math.PI / 4) * r, 0, Math.sin(k * Math.PI / 4) * r)))
+      .find((p) => Math.abs(groundBelow(p) - room.at.y) < 0.05);
+    if (spot) { player.copy(spot); break; }
+  }
+  fall = 0;
+  camera.position.copy(player).setY(player.y + EYE);
+}
+
+const keys = new Set();
+addEventListener("keydown", (e) => keys.add(e.code));
+addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+const start = document.getElementById("start");
+start.addEventListener("click", () => controls.lock());
+const hint = document.getElementById("hint");
+addEventListener("keydown", (e) => { if (e.code === "KeyE") toggleDoorAhead(); });
+addEventListener("mousedown", () => { if (controls.isLocked) toggleDoorAhead(); });
+controls.addEventListener("lock", () => (start.style.display = "none"));
+controls.addEventListener("unlock", () => (start.style.display = ""));
+
+const select = document.getElementById("rooms");
+select.addEventListener("change", () => {
+  if (select.value !== "") teleport(roomsList[select.value]);
+  select.value = ""; select.blur();
+});
+const roomsList = [];
+
+const [gltf, plan] = await Promise.all([
+  new GLTFLoader().loadAsync(MODEL),
+  fetch(PLAN).then((r) => r.json()),
+]);
+scene.add(gltf.scene);
+applyTextures(gltf.scene);
+gltf.scene.traverse((o) => {
+  if (!o.isMesh) return;
+  solids.push(o);
+  o.receiveShadow = true;
+  o.castShadow = !(o.material.transmission > 0);
+  const m = o.material;
+  if (m.transmission > 0 || m.opacity < 1) { m.transparent = true; m.opacity = Math.min(m.opacity, 0.25); m.depthWrite = false; }
+});
+
+await addFurniture(scene, gltf.scene, solids, (p) => groundBelow(p));
+
+// Doors: glTF extras carry the hinge (Blender x, y), the swing in degrees and the current state.
+const doors = new Map(), doorParts = [];
+gltf.scene.traverse((o) => { if (o.isMesh) doorParts.push(o); });
+doorParts.forEach((o) => {
+  const info = o.userData.door ? o.userData : o.parent?.userData.door ? o.parent.userData : null;
+  if (!info) return;
+  if (!doors.has(info.door)) {
+    const pivot = new THREE.Object3D();
+    pivot.position.set(info.hinge[0], 0, -info.hinge[1]);
+    scene.add(pivot);
+    doors.set(info.door, { pivot, swing: THREE.MathUtils.degToRad(info.swing), target: 0, open: info.is_open });
+  }
+  o.userData.doorId = info.door;
+  doors.get(info.door).pivot.attach(o);
+});
+// Sliding glass panels: extras carry the slide vector (Blender metres) and the state.
+const sliders = new Map();
+doorParts.forEach((o) => {
+  const info = o.userData.slider ? o.userData : o.parent?.userData.slider ? o.parent.userData : null;
+  if (!info) return;
+  if (!sliders.has(info.slider)) {
+    sliders.set(info.slider, { parts: [], vec: new THREE.Vector3(info.slide[0], 0, -info.slide[1]), t: 0, target: 0 });
+  }
+  sliders.get(info.slider).parts.push({ o, base: o.position.clone() });
+  o.userData.sliderId = info.slider;
+});
+doorParts.forEach((o) => { if (o.userData.slider_ref) o.userData.sliderId = o.userData.slider_ref; });
+const openableAhead = () => {
+  ray.setFromCamera(new THREE.Vector2(0, 0), camera); ray.far = 2.5;
+  const h = ray.intersectObjects(solids, false)[0];
+  if (!h) return null;
+  if (h.object.userData.doorId) return { kind: "door", item: doors.get(h.object.userData.doorId) };
+  if (h.object.userData.sliderId) return { kind: "sliding door", item: sliders.get(h.object.userData.sliderId) };
+  return null;
+};
+function toggleDoorAhead() {
+  const ahead = openableAhead();
+  if (!ahead) return;
+  const d = ahead.item;
+  if (ahead.kind === "door") { d.target += d.swing; d.swing = -d.swing; }
+  else d.target = 1 - d.target;
+  d.open = !d.open;
+}
+function animateDoors(dt) {
+  for (const d of doors.values()) {
+    const diff = d.target - d.pivot.rotation.y;
+    d.pivot.rotation.y += Math.sign(diff) * Math.min(Math.abs(diff), dt * 2.2);
+  }
+  for (const s of sliders.values()) {
+    if (s.t === s.target) continue;
+    s.t += Math.sign(s.target - s.t) * Math.min(Math.abs(s.target - s.t), dt * 0.8);
+    for (const p of s.parts) p.o.position.copy(p.base).addScaledVector(s.vec, s.t);
+  }
+  const ahead = openableAhead();
+  hint.textContent = ahead ? `E / click: ${ahead.item.open ? "close" : "open"} ${ahead.kind}` : "";
+}
+
+// Soft shading in corners and under furniture (ambient occlusion), then tone mapping.
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const ao = new GTAOPass(scene, camera, innerWidth, innerHeight);
+ao.updateGtaoMaterial({ radius: 0.6, distanceFallOff: 1, thickness: 1 });
+ao.blendIntensity = 1.0;
+composer.addPass(ao);
+composer.addPass(new OutputPass());
+addEventListener("resize", () => composer.setSize(innerWidth, innerHeight));
+
+for (const level of plan.levels) {
+  if (!level.rooms?.length) continue;
+  levels.push({ name: level.name, z: level.elevation });
+  for (const room of level.rooms) {
+    if (room.label === false) continue;
+    const xs = room.polygon.map((p) => p[0]), ys = room.polygon.map((p) => p[1]);
+    const [x, y] = room.label_at ?? [xs.reduce((a, b) => a + b) / xs.length, ys.reduce((a, b) => a + b) / ys.length];
+    roomsList.push({ name: `${room.name} (${level.name.toLowerCase()})`, at: toThree(x, y, level.elevation) });
+  }
+}
+// Outside spots: the garden terrace and parking labels, and the front path.
+const ground = plan.levels[0];
+for (const label of ground.labels ?? []) {
+  if (["Garden terrace", "Parking"].includes(label.text)) {
+    roomsList.push({ name: `${label.text} (outside)`, at: toThree(label.at[0], label.at[1], 0) });
+  }
+}
+roomsList.push({ name: "Front path (outside)", at: toThree(plan.tour.points[0].at[0], -2.2, 0) });
+select.add(new Option("Choose a room…", ""));
+roomsList.forEach((r, i) => select.add(new Option(r.name, i)));
+
+// Start just inside the front door, looking into the living room, like the video tour.
+const first = plan.tour.points[0];
+player.copy(toThree(first.at[0], first.at[1], 0));
+camera.position.copy(player).setY(EYE);
+camera.lookAt(toThree(first.look[0], first.look[1], EYE - 0.1));
+document.getElementById("status").textContent = "Ready.";
+window.walk = { player, camera, keys, teleport, roomsList, hit, THREE, doors, sliders, toggleDoorAhead };  // for testing from the console
+
+const where = document.getElementById("where");
+const clock = new THREE.Clock();
+const forward = new THREE.Vector3(), side = new THREE.Vector3(), move = new THREE.Vector3();
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (keys.size) {
+    camera.getWorldDirection(forward).setY(0).normalize();
+    side.crossVectors(forward, camera.up);
+    move.set(0, 0, 0);
+    if (keys.has("KeyW") || keys.has("ArrowUp")) move.add(forward);
+    if (keys.has("KeyS") || keys.has("ArrowDown")) move.sub(forward);
+    if (keys.has("KeyD") || keys.has("ArrowRight")) move.add(side);
+    if (keys.has("KeyA") || keys.has("ArrowLeft")) move.sub(side);
+    if (move.lengthSq() > 0) {
+      move.normalize();
+      const step = (keys.has("ShiftLeft") || keys.has("ShiftRight") ? RUN : WALK) * dt;
+      // Slide along walls: try the full move, then each axis on its own.
+      for (const axis of [move, new THREE.Vector3(move.x, 0, 0), new THREE.Vector3(0, 0, move.z)]) {
+        if (axis.lengthSq() === 0) continue;
+        const dir = axis.clone().normalize();
+        if (!blocked(dir)) { player.addScaledVector(dir, step * axis.length()); break; }
+      }
+    }
+  }
+  // Stand on the highest surface within a step below the knees; otherwise fall.
+  const ground = groundBelow(player);
+  if (player.y - ground > 0.02) { fall += GRAVITY * dt; player.y = Math.max(ground, player.y - fall * dt); }
+  else { fall = 0; player.y = ground; }
+  camera.position.copy(player).setY(player.y + EYE);
+
+  const level = levels.filter((l) => player.y >= l.z - 0.5).pop();
+  if (level) where.textContent = level.name;
+  animateDoors(dt);
+  composer.render();
+});
+</script>
+</body>
+</html>
