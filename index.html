@@ -80,8 +80,9 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RectAreaLightUniformsLib } from "three/addons/lights/RectAreaLightUniformsLib.js";
 
-const MODEL = "house.glb", PLAN = "plan.json";
+const MODEL = "house.glb?v=1796493268", PLAN = "plan.json?v=1796493268";
 const EYE = 1.6, RADIUS = 0.3, STEP = 0.45, WALK = 1.6, RUN = 3.2, GRAVITY = 9.8;
 
 // Phones and tablets (coarse pointer): lower resolution, smaller shadow map, no ambient occlusion pass.
@@ -192,6 +193,31 @@ addEventListener("keydown", (e) => { if (e.code === "KeyF" && e.target === docum
 document.addEventListener("fullscreenchange", fullLabel);
 document.addEventListener("webkitfullscreenchange", fullLabel);
 
+// Lights of the furniture pieces (kitchen spots and LEDs, TV wall cove and downlights), exported from Blender
+// in the glb scene extras. Blender watts -> three.js units, scaled by eye to match the stills.
+const SPOT_CD = 2, AREA_NITS = 25;
+const blenderToThree = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+function addObjectLights(list) {
+  RectAreaLightUniformsLib.init();
+  for (const l of list) {
+    const colour = new THREE.Color(...l.color);
+    const at = toThree(...l.at);
+    const q = blenderToThree.clone().multiply(new THREE.Quaternion(l.quat[1], l.quat[2], l.quat[3], l.quat[0]));
+    let light;
+    if (l.type === "area") {
+      light = new THREE.RectAreaLight(colour, l.watts * AREA_NITS / (l.size[0] * l.size[1] * 100), l.size[0], l.size[1]);
+      light.quaternion.copy(q);          // both emit along their local -z
+    } else {
+      light = new THREE.SpotLight(colour, l.watts * SPOT_CD, 8, l.type === "spot" ? l.angle / 2 : Math.PI / 2,
+                                  l.type === "spot" ? l.blend : 0, 2);
+      light.target.position.copy(at).add(new THREE.Vector3(0, 0, -1).applyQuaternion(q));
+      scene.add(light.target);
+    }
+    light.position.copy(at);
+    scene.add(light);
+  }
+}
+
 const select = document.getElementById("rooms");
 select.addEventListener("change", () => {
   if (select.value !== "") teleport(roomsList[select.value]);
@@ -205,6 +231,7 @@ const [gltf, plan] = await Promise.all([
 ]);
 scene.add(gltf.scene);
 applyTextures(gltf.scene);
+addObjectLights(JSON.parse(gltf.scene.userData.lights || "[]"));
 gltf.scene.traverse((o) => {
   if (!o.isMesh) return;
   solids.push(o);
@@ -310,7 +337,7 @@ player.copy(toThree(first.at[0], first.at[1], 0));
 camera.position.copy(player).setY(EYE);
 camera.lookAt(toThree(first.look[0], first.look[1], EYE - 0.1));
 document.getElementById("status").textContent = "Ready.";
-window.walk = { player, camera, keys, teleport, roomsList, hit, THREE, doors, sliders, toggleDoorAhead };  // for testing from the console
+window.walk = { player, camera, scene, keys, teleport, roomsList, hit, THREE, doors, sliders, toggleDoorAhead };  // for testing from the console
 
 // Joystick: one finger on the circle gives a walk vector (x right, y forward), length 0..1.
 const stick = document.getElementById("stick"), knob = document.getElementById("knob");
