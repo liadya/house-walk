@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111111">
+<!-- Added to the iPhone home screen it opens without browser bars (iPhone Safari has no full screen API). -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Walk the house">
+<link rel="manifest" href="manifest.json">
 <title>Walk the house</title>
 <style>
   :root { --ink: #f4f1ea; --panel: rgba(20, 20, 20, 0.72); }
@@ -28,6 +34,11 @@
   kbd { background: #333; border-radius: 4px; padding: 1px 6px; font: inherit; }
   #hud { position: fixed; left: calc(12px + env(safe-area-inset-left, 0px)); top: calc(12px + env(safe-area-inset-top, 0px)); background: var(--panel); padding: 8px 12px; border-radius: 8px; }
   #hud select { font: inherit; margin-top: 4px; max-width: 70vw; }
+  #full { font: inherit; margin-top: 6px; padding: 4px 10px; border: 1px solid #666; border-radius: 6px;
+    background: #2a2a2a; color: var(--ink); touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  #full:active { background: #444; }
+  #fullnote { margin: 6px 0 0; max-width: 240px; }
+  #fullnote[hidden] { display: none; }
   @media (pointer: coarse) { #hud select { font-size: 16px; } }   /* under 16px iOS zooms in on focus */
   #hint { position: fixed; left: 50%; top: calc(50% + 24px); transform: translateX(-50%); background: var(--panel);
     padding: 4px 10px; border-radius: 6px; pointer-events: none; }
@@ -46,13 +57,15 @@
 <div id="start"><div>
   <h1>Walk the house</h1>
   <p id="status">Loading the model…</p>
-  <p class="mouse-text">Click to start. <kbd>W A S D</kbd> or arrows to walk, mouse to look, <kbd>Shift</kbd> to run, <kbd>E</kbd> or click to open and close doors.
+  <p class="mouse-text">Click to start. <kbd>W A S D</kbd> or arrows to walk, mouse to look, <kbd>Shift</kbd> to run, <kbd>E</kbd> or click to open and close doors, <kbd>F</kbd> for full screen.
      Walk up the stairs to reach the first floor. <kbd>Esc</kbd> frees the mouse and shows the room list.</p>
   <p class="touch-text">Tap to start. The circle bottom-left walks (push further to go faster), drag anywhere else to look,
      tap to open and close the door in front of you. Walk up the stairs to reach the first floor, or jump with the room list.</p>
 </div></div>
 <div id="hud"><span id="where">Ground floor</span><br>
-  <label>Go to <select id="rooms"></select></label></div>
+  <label>Go to <select id="rooms"></select></label><br>
+  <button id="full" type="button">⛶ Full screen</button>
+  <p id="fullnote" hidden>On iPhone: tap Share, then “Add to Home Screen”, and open it from the home screen. It runs full screen there.</p></div>
 <div id="cross"></div>
 <div id="hint"></div>
 <div id="stick"><div id="knob"></div></div>
@@ -160,6 +173,24 @@ addEventListener("keydown", (e) => { if (e.code === "KeyE") toggleDoorAhead(); }
 addEventListener("mousedown", () => { if (controls.isLocked) toggleDoorAhead(); });
 controls.addEventListener("lock", () => (start.style.display = "none"));
 controls.addEventListener("unlock", () => (start.style.display = ""));
+
+// Full screen: the button, or F on a keyboard. iPhone Safari cannot do it for a page: the button explains
+// the home-screen route instead, and hides once the page runs from the home screen.
+const root = document.documentElement, fullButton = document.getElementById("full");
+const canFull = !!(root.requestFullscreen || root.webkitRequestFullscreen);
+const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+const standalone = navigator.standalone || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
+function toggleFull() {
+  if (!canFull) { const note = document.getElementById("fullnote"); note.hidden = !note.hidden; return; }
+  if (isFull()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  else (root.requestFullscreen || root.webkitRequestFullscreen).call(root, { navigationUI: "hide" });
+}
+const fullLabel = () => (fullButton.textContent = isFull() ? "✕ Exit full screen" : "⛶ Full screen");
+fullButton.hidden = standalone && !canFull;
+fullButton.addEventListener("click", toggleFull);
+addEventListener("keydown", (e) => { if (e.code === "KeyF" && e.target === document.body) toggleFull(); });
+document.addEventListener("fullscreenchange", fullLabel);
+document.addEventListener("webkitfullscreenchange", fullLabel);
 
 const select = document.getElementById("rooms");
 select.addEventListener("change", () => {

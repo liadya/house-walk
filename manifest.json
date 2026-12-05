@@ -1,0 +1,9 @@
+{
+  "name": "Walk the house",
+  "short_name": "House",
+  "start_url": ".",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#111111",
+  "theme_color": "#111111"
+}
