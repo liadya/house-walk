@@ -6,7 +6,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const PIECES = [
   // Living room: black coffee table on the rug, armchair and side table by the garden glass, plants.
-  { model: "modern_coffee_table_02", at: [12.85, 5.5], level: 0, face: [10.8, 5.5],
+  { model: "modern_coffee_table_02", at: [13.2, 5.5], level: 0, face: [10.8, 5.5],
     replaces: ["Ground_floor_CoffeeTable"] },
   { model: "modern_arm_chair_01", at: [13.0, 6.95], level: 0, face: [12.85, 5.0] },
   { model: "side_table_01", at: [14.05, 7.15], level: 0, face: [14.05, 5.0] },
