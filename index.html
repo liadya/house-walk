@@ -82,7 +82,7 @@ import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RectAreaLightUniformsLib } from "three/addons/lights/RectAreaLightUniformsLib.js";
 
-const MODEL = "house.glb?v=1796533175", PLAN = "plan.json?v=1796533175";
+const MODEL = "house.glb?v=1796533345", PLAN = "plan.json?v=1796533345";
 const EYE = 1.6, RADIUS = 0.3, STEP = 0.45, WALK = 1.6, RUN = 3.2, GRAVITY = 9.8;
 
 // Phones and tablets (coarse pointer): lower resolution, smaller shadow map, no ambient occlusion pass.
@@ -195,7 +195,7 @@ document.addEventListener("webkitfullscreenchange", fullLabel);
 
 // Lights of the furniture pieces (kitchen spots and LEDs, TV wall cove and downlights), exported from Blender
 // in the glb scene extras. Blender watts -> three.js units, scaled by eye to match the stills.
-const SPOT_CD = 2, AREA_NITS = 25;
+const SPOT_CD = 2, POINT_CD = 0.5, AREA_NITS = 25;   // point lights are lamps beside furniture: kept soft
 const blenderToThree = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
 function addObjectLights(list) {
   RectAreaLightUniformsLib.init();
@@ -208,7 +208,7 @@ function addObjectLights(list) {
       light = new THREE.RectAreaLight(colour, l.watts * AREA_NITS / (l.size[0] * l.size[1] * 100), l.size[0], l.size[1]);
       light.quaternion.copy(q);          // both emit along their local -z
     } else {
-      light = new THREE.SpotLight(colour, l.watts * SPOT_CD, 8, l.type === "spot" ? l.angle / 2 : Math.PI / 2,
+      light = new THREE.SpotLight(colour, l.watts * (l.type === "point" ? POINT_CD : SPOT_CD), 8, l.type === "spot" ? l.angle / 2 : Math.PI / 2,
                                   l.type === "spot" ? l.blend : 0, 2);
       light.target.position.copy(at).add(new THREE.Vector3(0, 0, -1).applyQuaternion(q));
       scene.add(light.target);
@@ -238,6 +238,9 @@ gltf.scene.traverse((o) => {
   o.receiveShadow = true;
   o.castShadow = !(o.material.transmission > 0);
   const m = o.material;
+  // Blender's sheen arrives as a full-strength white sheen, which washes dark fabrics out to white:
+  // tint it with the fabric's own colour (a soft grey on textured fabrics), as it looks in Blender.
+  if (m.sheen > 0) m.sheenColor.copy(m.map ? new THREE.Color(0.12, 0.12, 0.12) : m.color).multiplyScalar(0.5);
   if (m.transmission > 0 || m.opacity < 1) { m.transparent = true; m.opacity = Math.min(m.opacity, 0.25); m.depthWrite = false; }
 });
 
